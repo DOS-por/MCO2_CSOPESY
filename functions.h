@@ -638,6 +638,14 @@ inline void handleReportUtil(Scheduler& s) {
     }
 }
 
+inline void handleProcessSmi() {
+    // TODO: Summarize available/used memory and per-process memory usage.
+}
+
+inline void handleVmstat() {
+    // TODO: Report active/inactive processes, available/used memory, and pages.
+}
+
 inline bool handleInitialize(Scheduler& s) {
     Config cfg;
     if (!loadConfig("config.txt", cfg)) return false;
@@ -662,6 +670,8 @@ inline void handleHelp() {
     cout << "  scheduler-start  Start the scheduler\n";
     cout << "  scheduler-stop   Stop the scheduler\n";
     cout << "  report-util      Generate a utilization report\n";
+    cout << "  process-smi      Show a memory and process summary (placeholder)\n";
+    cout << "  vmstat           Show process, memory, and page statistics (placeholder)\n";
     cout << "  help             Show this help message\n";
     cout << "  exit             Exit the program\n";
 }

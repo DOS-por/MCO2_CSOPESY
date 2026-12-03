@@ -50,6 +50,12 @@ int main() {
         else if (cmd == "report-util") {   
             handleReportUtil(scheduler);
         }
+        else if (cmd == "process-smi") {
+            handleProcessSmi();
+        }
+        else if (cmd == "vmstat") {
+            handleVmstat();
+        }
         else if (cmd == "initialize") { 
             cout << "Already initialized.\n";
         }
