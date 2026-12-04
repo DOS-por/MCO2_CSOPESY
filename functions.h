@@ -15,6 +15,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -150,7 +151,7 @@ struct Instruction {
     string printVariable; // optional variable appended to a PRINT message
     string op1; // First operand for ADD or SUBTRACT
     string op2; // Second operand for ADD or SUBTRACT
-    string memoryAddress; // Hexadecimal address used by READ and WRITE
+    uint64_t memoryAddress = 0; // Parsed process-relative byte address used by READ and WRITE
     string valueOperand; // Value or variable used by WRITE
     string result_var; //variable used to store the result for DECLARE, SUBTRACT, and ADD
     uint16_t var = 0; //used for DECLARE operation with default value of 0
@@ -200,16 +201,40 @@ struct Process {
     vector<Instruction> code;  // Instructions/code of the process
 
     unsigned long long memorySizeBytes = 0; // Memory size allocated to the process in bytes
-    vector<size_t> pageTable; // Page table mapping virtual pages to physical frames
+    vector<struct PageTableEntry> pageTable; // Virtual pages and their optional resident frames
     bool memoryAccessViolation = false; // Flag indicating if a memory access violation occurred
     string memoryViolationTime; // Timestamp of the memory access violation
     string memoryViolationAddress; // Address that caused the memory access violation
+};
+
+struct PageTableEntry {
+    optional<size_t> residentFrame;
 };
 
 struct MemoryFrame { // Represents a single memory frame in the system
     bool occupied = false; // Indicates if the frame is occupied
     unsigned long long processId = 0; // ID of the process occupying the frame
     size_t pageNumber = 0; // Page number mapped to this frame
+    uint64_t lastAccessSequence = 0;
+    vector<uint8_t> bytes;
+};
+
+enum class MemoryAccessStatus {
+    Success,
+    PageFault,
+    InvalidAddress,
+    BackingStoreError
+};
+
+struct MemoryAccessResult {
+    MemoryAccessStatus status = MemoryAccessStatus::BackingStoreError;
+    size_t virtualPage = 0;
+};
+
+enum class PageFaultStatus {
+    Resolved,
+    InvalidPage,
+    BackingStoreError
 };
 
 struct MemoryStats {
@@ -232,45 +257,59 @@ public:
 
     vector<MemoryFrame> frames;
     MemoryStats stats;
+    uint64_t pageSizeBytes = 0;
+    uint64_t nextAccessSequence = 0;
 
     void initialize(const Config& config) {
         frames.assign(
             static_cast<size_t>(config.maxOverallMem / config.memPerFrame),
             MemoryFrame{});
+        pageSizeBytes = config.memPerFrame;
+        nextAccessSequence = 0;
         stats.totalMemoryBytes = config.maxOverallMem;
         stats.freeMemoryBytes = config.maxOverallMem;
     }
 
-    bool allocateProcessMemory(Process&, unsigned long long) {
+    bool allocateProcessMemory(Process&, uint64_t) {
         // TODO: Reserve process pages and initialize its page table.
         return false;
     }
 
-    void releaseProcessMemory(const Process&) {
+    void releaseProcessMemory(Process&) {
         // TODO: Release the process's frames and backing-store entries.
     }
 
-    bool handlePageFault(Process&, size_t) {
+    PageFaultStatus handlePageFault(Process&, size_t) {
         // TODO: Load the requested page or select a victim frame.
-        return false;
+        return PageFaultStatus::InvalidPage;
     }
 
-    bool readWord(Process&, const string&, uint16_t&) {
+    MemoryAccessResult readWord(Process&, uint64_t, uint16_t&) {
         // TODO: Resolve the virtual address and read a uint16 value.
-        return false;
+        return {MemoryAccessStatus::BackingStoreError, 0};
     }
 
-    bool writeWord(Process&, const string&, uint16_t) {
+    MemoryAccessResult writeWord(Process&, uint64_t, uint16_t) {
         // TODO: Resolve the virtual address and write a uint16 value.
+        return {MemoryAccessStatus::BackingStoreError, 0};
+    }
+
+private:
+    bool readBackingStore(
+        const Process&, size_t, vector<uint8_t>&) {
+        // TODO: Restore evicted pages from BACKING_STORE_PATH.
         return false;
     }
 
-    void readBackingStore() {
-        // TODO: Restore evicted pages from BACKING_STORE_PATH.
+    bool writeBackingStore(
+        const Process&, size_t, const vector<uint8_t>&) {
+        // TODO: Persist evicted pages to BACKING_STORE_PATH.
+        return false;
     }
 
-    void writeBackingStore() {
-        // TODO: Persist evicted pages to BACKING_STORE_PATH.
+    bool eraseBackingStorePages(uint64_t) {
+        // TODO: Remove a process's records from BACKING_STORE_PATH.
+        return false;
     }
 };
 

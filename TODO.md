@@ -1,37 +1,60 @@
 # MO2 Implementation TODO
 
-This checklist follows the MO2 specification. The current branch contains initial
-scaffolding; checked items below record that setup, not completed MO2 behavior.
-References to pages below refer to the seven-page MO2 PDF.
+This checklist follows the MO2 specification. The current branch contains initial scaffolding; checked items below record that setup, not completed MO2 behavior.
 
 ## 1. Complete first: agree on shared interfaces
 
-- [ ] Confirm memory configuration and process-memory rules:
+- [x] Confirm memory configuration and process-memory rules:
   - Memory sizes are powers of two in `[64, 65536]` bytes.
   - `max-overall-mem`, `mem-per-frame`, `min-mem-per-proc`, and `max-mem-per-proc`
     are loaded and validated; frame size cannot exceed total memory and minimum
     process memory cannot exceed maximum.
   - Allocate `max-overall-mem / mem-per-frame` physical frames at initialization;
-    page size equals frame size.
-  - The PDF specifies `P = M / mem-per-frame` for a generated process, where
-    `M` is rolled within the configured process-memory range. Clarify handling
-    when `M` is smaller than or not divisible by the frame size, and decide how
-    addresses map to pages without treating host RAM addresses as simulated ones.
-- [ ] Choose and document a page-replacement policy and its tie-breaking behavior.
-- [ ] Finalize the memory-manager API, page-table representation, and ownership
-  rules before parallel implementation.
-- [ ] Confirm the instruction representation and parser contract for
-  `READ <variable> <hex-address>` and `WRITE <hex-address> <value>`.
-- [ ] Resolve specification inconsistencies before finalizing CLI compatibility:
-  - The formal `screen -c` syntax requires a memory size, but both PDF examples
-    omit it. Confirm the expected behavior with the instructor.
-  - The PDF says `screen -s` requires a memory size, while the current MO1
-    form does not; decide whether that legacy form should remain supported.
-  - The PDF says no other commands are recognized before `initialize`; the
-    current CLI permits `exit`. Confirm whether that safety exception is allowed.
-  - The PDF refers to `scheduler-start`, `scheduler-test`, and `scheduler_start`
-    for generated processes; confirm which command names must be supported.
-- [ ] Preserve existing MO1 features except where MO2 explicitly changes them.
+    page size equals frame size. Physical frames are populated lazily on page
+    faults; process creation reserves virtual pages, not resident frames.
+  - For a process size `M`, reserve `ceil(M / mem-per-frame)` virtual pages.
+    Addresses are process-relative byte offsets in `[0, M)`; the final page may
+    be partial, and every byte of a two-byte access must be within that exact
+    range. Host pointers and addresses are never exposed as simulated addresses.
+- [x] Choose and document a page-replacement policy and its tie-breaking behavior:
+  - Use LRU; update recency on every successful memory access.
+  - Evict the least-recently-used resident page; break ties by lowest physical
+    frame index.
+- [x] Finalize the memory-manager API, page-table representation, and ownership
+  rules before parallel implementation:
+  - A process page-table entry is either resident with a physical frame index
+    or nonresident; its backing-store key is `(process id, virtual page number)`.
+  - `MemoryManager` owns physical frame bytes, frame metadata, and backing-store
+    I/O. `Process` owns its requested virtual-memory size and page table.
+    `Scheduler` owns process objects and calls memory release before a process
+    is destroyed.
+  - `allocateProcessMemory` reserves virtual pages; `readWord` and `writeWord`
+    return a typed result (`Success`, `PageFault`, `InvalidAddress`, or
+    `BackingStoreError`) and identify the faulting virtual page. The CPU worker
+    resolves a page fault with `handlePageFault` and retries the same instruction.
+  - The scheduler mutex protects process/page-table/frame state; memory-manager
+    methods do not acquire a second lock. UI/reporting code must read snapshots
+    under the scheduler lock rather than retain unlocked process pointers.
+- [x] Confirm the instruction representation and parser contract for
+  `READ <variable> <hex-address>` and `WRITE <hex-address> <value>`:
+  - Keep `READ`/`WRITE` as `Instruction` opcodes. Parse a memory address once
+    into a `uint64_t` process-relative byte offset; accept hexadecimal digits
+    with an optional `0x`/`0X` prefix and reject overflow or trailing characters.
+  - Store the `READ` destination in `result_var`; store the `WRITE` operand in
+    `valueOperand` for runtime resolution as a literal or process variable.
+  - Treat memory words as 16-bit little-endian values. Byte addresses need not
+    be aligned; accesses crossing a page boundary fault each missing page in
+    turn, and accesses crossing the process's exact allocation are invalid.
+- [x] Resolve specification inconsistencies for CLI compatibility:
+  - Require the memory-size argument for `screen -c`; the formal syntax takes
+    precedence over the examples that omit it.
+  - Require the memory-size argument for `screen -s`; MO2's explicit form
+    supersedes the legacy MO1 no-size form.
+  - Permit `exit` before `initialize`; the PDF explicitly lists it as the sole
+    exception to the initialization gate.
+  - Recognize only `scheduler-start`; `scheduler-test` is its former name and
+    `scheduler_start` is not part of the accepted command interface.
+- [x] Preserve existing MO1 features except where MO2 explicitly changes them.
 
 ## 2. Then: parallel implementation tracks
 
