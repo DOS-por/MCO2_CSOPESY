@@ -65,16 +65,18 @@ reports depend on the memory-manager and counter implementations.
 
 ### A. Physical memory, paging, and backing store
 
-- [ ] Pre-allocate the simulated physical memory within the emulator's own
+- [x] Pre-allocate the simulated physical memory within the emulator's own
   address space at startup and implement frame allocation, process page tables,
   and per-process virtual-memory reservation/release.
-- [ ] Implement demand paging: resolve page faults, load pages into free frames,
+- [x] Implement demand paging: resolve page faults, load pages into free frames,
   and evict a victim to the backing store when memory is full using the agreed
   replacement policy; restore the requested page from the backing store.
-- [ ] Implement persistent backing-store reads and writes using
+- [x] Implement persistent backing-store reads and writes using
   `csopesy-backing-store.txt`; make its contents inspectable while the program
   is running.
-- [ ] Track used/free memory and page-in/page-out counters accurately.
+- [x] Track used/free memory and page-in/page-out counters accurately:
+  page-in counts each successfully resolved demand fault (including a
+  zero-initialized page); page-out counts each successfully persisted victim.
 
 ### B. Process creation, lifetime, and scheduler integration
 

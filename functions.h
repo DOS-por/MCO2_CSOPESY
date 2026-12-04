@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #include <windows.h>
 using namespace std;
@@ -185,6 +187,10 @@ inline void flattenInstruction(const Instruction& ins, vector<Instruction>& out)
 // ============================================================
 enum class State { READY, RUNNING, SLEEPING, FINISHED };
 
+struct PageTableEntry {
+    optional<size_t> residentFrame;
+};
+
 struct Process {
 
     int id;  // Process ID
@@ -201,14 +207,10 @@ struct Process {
     vector<Instruction> code;  // Instructions/code of the process
 
     unsigned long long memorySizeBytes = 0; // Memory size allocated to the process in bytes
-    vector<struct PageTableEntry> pageTable; // Virtual pages and their optional resident frames
+    vector<PageTableEntry> pageTable; // Virtual pages and their optional resident frames
     bool memoryAccessViolation = false; // Flag indicating if a memory access violation occurred
     string memoryViolationTime; // Timestamp of the memory access violation
     string memoryViolationAddress; // Address that caused the memory access violation
-};
-
-struct PageTableEntry {
-    optional<size_t> residentFrame;
 };
 
 struct MemoryFrame { // Represents a single memory frame in the system
@@ -216,7 +218,6 @@ struct MemoryFrame { // Represents a single memory frame in the system
     unsigned long long processId = 0; // ID of the process occupying the frame
     size_t pageNumber = 0; // Page number mapped to this frame
     uint64_t lastAccessSequence = 0;
-    vector<uint8_t> bytes;
 };
 
 enum class MemoryAccessStatus {
@@ -246,7 +247,7 @@ struct MemoryStats {
     unsigned long long idleCpuTicks = 0; // CPU ticks spent idle
     unsigned long long activeCpuTicks = 0; // CPU ticks spent active
     unsigned long long totalCpuTicks = 0; // Total CPU ticks
-    unsigned long long pagesPagedIn = 0; // Number of pages paged in from backing store
+    unsigned long long pagesPagedIn = 0; // Successfully resolved demand page faults
     unsigned long long pagesPagedOut = 0; // Number of pages paged out to backing store
 };
 
@@ -254,62 +255,453 @@ class MemoryManager {
 public:
     static constexpr size_t SYMBOL_TABLE_SIZE_BYTES = 64;
     static constexpr const char* BACKING_STORE_PATH = "csopesy-backing-store.txt";
+    static constexpr const char* BACKING_STORE_TEMP_PATH =
+        "csopesy-backing-store.txt.tmp";
 
-    vector<MemoryFrame> frames;
     MemoryStats stats;
-    uint64_t pageSizeBytes = 0;
-    uint64_t nextAccessSequence = 0;
 
-    void initialize(const Config& config) {
-        frames.assign(
-            static_cast<size_t>(config.maxOverallMem / config.memPerFrame),
-            MemoryFrame{});
+    bool initialize(const Config& config, string& error) {
+        error.clear();
+        if (!isValidMemorySize(config.maxOverallMem) ||
+            !isValidMemorySize(config.memPerFrame) ||
+            config.memPerFrame > config.maxOverallMem) {
+            error = "invalid physical memory or frame size";
+            return false;
+        }
+
+        vector<uint8_t> newPhysicalMemory(
+            static_cast<size_t>(config.maxOverallMem), 0);
+        vector<MemoryFrame> newFrames(
+            static_cast<size_t>(config.maxOverallMem / config.memPerFrame));
+
+        physicalMemory.swap(newPhysicalMemory);
+        frames.swap(newFrames);
         pageSizeBytes = config.memPerFrame;
         nextAccessSequence = 0;
+        processRegistry.clear();
+        stats = MemoryStats{};
         stats.totalMemoryBytes = config.maxOverallMem;
         stats.freeMemoryBytes = config.maxOverallMem;
+
+        if (!writeBackingStoreRecords({})) {
+            error = "cannot initialize " + string(BACKING_STORE_PATH);
+            return false;
+        }
+        return true;
     }
 
-    bool allocateProcessMemory(Process&, uint64_t) {
-        // TODO: Reserve process pages and initialize its page table.
-        return false;
+    bool allocateProcessMemory(
+        Process& process, uint64_t memorySizeBytes, string& error) {
+        error.clear();
+        if (pageSizeBytes == 0 || !isValidMemorySize(memorySizeBytes) ||
+            process.id <= 0 || !process.pageTable.empty() ||
+            processRegistry.find(static_cast<uint64_t>(process.id)) !=
+                processRegistry.end()) {
+            error = "invalid process memory reservation";
+            return false;
+        }
+
+        const uint64_t pageCount =
+            memorySizeBytes / pageSizeBytes +
+            (memorySizeBytes % pageSizeBytes == 0 ? 0 : 1);
+        if (pageCount >
+            static_cast<uint64_t>(numeric_limits<size_t>::max())) {
+            error = "process page table is too large";
+            return false;
+        }
+
+        process.pageTable.assign(static_cast<size_t>(pageCount), PageTableEntry{});
+        process.memorySizeBytes = memorySizeBytes;
+        processRegistry.emplace(static_cast<uint64_t>(process.id), &process);
+        return true;
     }
 
-    void releaseProcessMemory(Process&) {
-        // TODO: Release the process's frames and backing-store entries.
+    bool releaseProcessMemory(Process& process, string& error) {
+        error.clear();
+        const uint64_t processId = process.id > 0
+            ? static_cast<uint64_t>(process.id)
+            : 0;
+        const auto registered = processRegistry.find(processId);
+        if (registered != processRegistry.end() &&
+            registered->second != &process) {
+            error = "process ID is registered to another process";
+            return false;
+        }
+        if (registered == processRegistry.end() &&
+            (!process.pageTable.empty() || process.memorySizeBytes != 0)) {
+            error = "process memory is not registered";
+            return false;
+        }
+        if (registered == processRegistry.end()) return true;
+        if (processId != 0 && !eraseBackingStorePages(processId)) {
+            error = "cannot remove process pages from " +
+                string(BACKING_STORE_PATH);
+            return false;
+        }
+
+        for (size_t frameIndex = 0; frameIndex < frames.size(); ++frameIndex) {
+            MemoryFrame& frame = frames[frameIndex];
+            if (!frame.occupied || frame.processId != processId) continue;
+
+            const size_t physicalOffset = frameIndex *
+                static_cast<size_t>(pageSizeBytes);
+            fill(physicalMemory.begin() + physicalOffset,
+                physicalMemory.begin() + physicalOffset +
+                    static_cast<size_t>(pageSizeBytes),
+                0);
+            frame = MemoryFrame{};
+        }
+
+        processRegistry.erase(processId);
+        process.pageTable.clear();
+        process.memorySizeBytes = 0;
+        updateMemoryUsage();
+        return true;
     }
 
-    PageFaultStatus handlePageFault(Process&, size_t) {
-        // TODO: Load the requested page or select a victim frame.
-        return PageFaultStatus::InvalidPage;
+    PageFaultStatus handlePageFault(Process& process, size_t virtualPage) {
+        if (!isRegisteredProcess(process) ||
+            virtualPage >= process.pageTable.size()) {
+            return PageFaultStatus::InvalidPage;
+        }
+        if (process.pageTable[virtualPage].residentFrame.has_value()) {
+            return PageFaultStatus::Resolved;
+        }
+
+        vector<uint8_t> requestedPage(
+            static_cast<size_t>(pageSizeBytes), 0);
+        bool pageWasBacked = false;
+        if (!readBackingStore(
+                process, virtualPage, requestedPage, pageWasBacked)) {
+            return PageFaultStatus::BackingStoreError;
+        }
+
+        size_t frameIndex = frames.size();
+        for (size_t i = 0; i < frames.size(); ++i) {
+            if (!frames[i].occupied) {
+                frameIndex = i;
+                break;
+            }
+        }
+
+        MemoryFrame* victim = nullptr;
+        if (frameIndex == frames.size()) {
+            for (size_t i = 0; i < frames.size(); ++i) {
+                if (victim == nullptr ||
+                    frames[i].lastAccessSequence <
+                        victim->lastAccessSequence) {
+                    victim = &frames[i];
+                    frameIndex = i;
+                }
+            }
+            if (victim == nullptr) return PageFaultStatus::InvalidPage;
+
+            const auto owner = processRegistry.find(victim->processId);
+            if (owner == processRegistry.end() || owner->second == nullptr ||
+                victim->pageNumber >= owner->second->pageTable.size() ||
+                !owner->second->pageTable[victim->pageNumber]
+                    .residentFrame.has_value() ||
+                *owner->second->pageTable[victim->pageNumber].residentFrame !=
+                    frameIndex) {
+                return PageFaultStatus::InvalidPage;
+            }
+
+            const size_t physicalOffset = frameIndex *
+                static_cast<size_t>(pageSizeBytes);
+            vector<uint8_t> evictedPage(
+                physicalMemory.begin() + physicalOffset,
+                physicalMemory.begin() + physicalOffset +
+                    static_cast<size_t>(pageSizeBytes));
+            if (!writeBackingStore(
+                    *owner->second, victim->pageNumber, evictedPage)) {
+                return PageFaultStatus::BackingStoreError;
+            }
+        }
+
+        if (pageWasBacked &&
+            !eraseBackingStorePage(
+                static_cast<uint64_t>(process.id), virtualPage)) {
+            return PageFaultStatus::BackingStoreError;
+        }
+
+        if (victim != nullptr) {
+            const auto owner = processRegistry.find(victim->processId);
+            owner->second->pageTable[victim->pageNumber].residentFrame.reset();
+            ++stats.pagesPagedOut;
+        }
+
+        const size_t physicalOffset = frameIndex *
+            static_cast<size_t>(pageSizeBytes);
+        copy(requestedPage.begin(), requestedPage.end(),
+            physicalMemory.begin() + physicalOffset);
+        frames[frameIndex].occupied = true;
+        frames[frameIndex].processId = static_cast<uint64_t>(process.id);
+        frames[frameIndex].pageNumber = virtualPage;
+        frames[frameIndex].lastAccessSequence = nextAccessStamp();
+        process.pageTable[virtualPage].residentFrame = frameIndex;
+        ++stats.pagesPagedIn;
+        updateMemoryUsage();
+        return PageFaultStatus::Resolved;
     }
 
-    MemoryAccessResult readWord(Process&, uint64_t, uint16_t&) {
-        // TODO: Resolve the virtual address and read a uint16 value.
-        return {MemoryAccessStatus::BackingStoreError, 0};
+    MemoryAccessResult readWord(
+        Process& process, uint64_t address, uint16_t& value) {
+        size_t firstFrame = 0;
+        size_t secondFrame = 0;
+        size_t firstOffset = 0;
+        size_t secondOffset = 0;
+        const MemoryAccessResult resolved = resolveWord(
+            process, address, firstFrame, firstOffset, secondFrame,
+            secondOffset);
+        if (resolved.status != MemoryAccessStatus::Success) return resolved;
+
+        value = static_cast<uint16_t>(
+            physicalMemory[firstFrame * static_cast<size_t>(pageSizeBytes) +
+                firstOffset] |
+            (static_cast<uint16_t>(
+                physicalMemory[secondFrame *
+                    static_cast<size_t>(pageSizeBytes) + secondOffset]) << 8));
+        touchFrame(firstFrame);
+        if (secondFrame != firstFrame) touchFrame(secondFrame);
+        return {MemoryAccessStatus::Success, 0};
     }
 
-    MemoryAccessResult writeWord(Process&, uint64_t, uint16_t) {
-        // TODO: Resolve the virtual address and write a uint16 value.
-        return {MemoryAccessStatus::BackingStoreError, 0};
+    MemoryAccessResult writeWord(
+        Process& process, uint64_t address, uint16_t value) {
+        size_t firstFrame = 0;
+        size_t secondFrame = 0;
+        size_t firstOffset = 0;
+        size_t secondOffset = 0;
+        const MemoryAccessResult resolved = resolveWord(
+            process, address, firstFrame, firstOffset, secondFrame,
+            secondOffset);
+        if (resolved.status != MemoryAccessStatus::Success) return resolved;
+
+        physicalMemory[firstFrame * static_cast<size_t>(pageSizeBytes) +
+            firstOffset] = static_cast<uint8_t>(value & 0xFF);
+        physicalMemory[secondFrame * static_cast<size_t>(pageSizeBytes) +
+            secondOffset] = static_cast<uint8_t>((value >> 8) & 0xFF);
+        touchFrame(firstFrame);
+        if (secondFrame != firstFrame) touchFrame(secondFrame);
+        return {MemoryAccessStatus::Success, 0};
     }
 
 private:
+    using BackingStoreKey = pair<uint64_t, size_t>;
+    using BackingStoreRecords = map<BackingStoreKey, vector<uint8_t>>;
+
+    vector<uint8_t> physicalMemory;
+    vector<MemoryFrame> frames;
+    uint64_t pageSizeBytes = 0;
+    uint64_t nextAccessSequence = 0;
+    unordered_map<uint64_t, Process*> processRegistry;
+
+    bool isRegisteredProcess(const Process& process) const {
+        if (process.id <= 0) return false;
+        const auto registered =
+            processRegistry.find(static_cast<uint64_t>(process.id));
+        return registered != processRegistry.end() &&
+            registered->second == &process;
+    }
+
+    void updateMemoryUsage() {
+        const uint64_t usedFrames = static_cast<uint64_t>(count_if(
+            frames.begin(), frames.end(),
+            [](const MemoryFrame& frame) { return frame.occupied; }));
+        stats.usedMemoryBytes = usedFrames * pageSizeBytes;
+        stats.freeMemoryBytes =
+            stats.totalMemoryBytes - stats.usedMemoryBytes;
+    }
+
+    uint64_t nextAccessStamp() {
+        if (nextAccessSequence == numeric_limits<uint64_t>::max()) {
+            vector<size_t> residentFrames;
+            for (size_t i = 0; i < frames.size(); ++i) {
+                if (frames[i].occupied) residentFrames.push_back(i);
+            }
+            sort(residentFrames.begin(), residentFrames.end(),
+                [this](size_t left, size_t right) {
+                    if (frames[left].lastAccessSequence !=
+                        frames[right].lastAccessSequence) {
+                        return frames[left].lastAccessSequence <
+                            frames[right].lastAccessSequence;
+                    }
+                    return left < right;
+                });
+            nextAccessSequence = 1;
+            for (size_t index : residentFrames) {
+                frames[index].lastAccessSequence = nextAccessSequence++;
+            }
+        }
+        return nextAccessSequence++;
+    }
+
+    MemoryAccessResult resolveWord(
+        Process& process, uint64_t address, size_t& firstFrame,
+        size_t& firstOffset, size_t& secondFrame, size_t& secondOffset) {
+        if (!isRegisteredProcess(process) || pageSizeBytes == 0 ||
+            address >= process.memorySizeBytes ||
+            process.memorySizeBytes - address < sizeof(uint16_t)) {
+            return {MemoryAccessStatus::InvalidAddress, 0};
+        }
+
+        const size_t firstPage =
+            static_cast<size_t>(address / pageSizeBytes);
+        const uint64_t lastAddress = address + sizeof(uint16_t) - 1;
+        const size_t secondPage =
+            static_cast<size_t>(lastAddress / pageSizeBytes);
+        if (firstPage >= process.pageTable.size() ||
+            secondPage >= process.pageTable.size()) {
+            return {MemoryAccessStatus::InvalidAddress, 0};
+        }
+        if (!process.pageTable[firstPage].residentFrame.has_value()) {
+            return {MemoryAccessStatus::PageFault, firstPage};
+        }
+        if (!process.pageTable[secondPage].residentFrame.has_value()) {
+            return {MemoryAccessStatus::PageFault, secondPage};
+        }
+
+        firstFrame = *process.pageTable[firstPage].residentFrame;
+        secondFrame = *process.pageTable[secondPage].residentFrame;
+        if (firstFrame >= frames.size() || secondFrame >= frames.size() ||
+            !frameMatches(firstFrame, process, firstPage) ||
+            !frameMatches(secondFrame, process, secondPage)) {
+            return {MemoryAccessStatus::BackingStoreError, 0};
+        }
+        firstOffset = static_cast<size_t>(address % pageSizeBytes);
+        secondOffset = static_cast<size_t>(lastAddress % pageSizeBytes);
+        return {MemoryAccessStatus::Success, 0};
+    }
+
+    bool frameMatches(
+        size_t frameIndex, const Process& process, size_t pageNumber) const {
+        const MemoryFrame& frame = frames[frameIndex];
+        return frame.occupied &&
+            frame.processId == static_cast<uint64_t>(process.id) &&
+            frame.pageNumber == pageNumber;
+    }
+
+    void touchFrame(size_t frameIndex) {
+        frames[frameIndex].lastAccessSequence = nextAccessStamp();
+    }
+
     bool readBackingStore(
-        const Process&, size_t, vector<uint8_t>&) {
-        // TODO: Restore evicted pages from BACKING_STORE_PATH.
-        return false;
+        const Process& process, size_t pageNumber, vector<uint8_t>& page,
+        bool& found) const {
+        BackingStoreRecords records;
+        if (!loadBackingStoreRecords(records)) return false;
+
+        const auto record = records.find({
+            static_cast<uint64_t>(process.id), pageNumber});
+        found = record != records.end();
+        if (found) page = record->second;
+        return true;
     }
 
     bool writeBackingStore(
-        const Process&, size_t, const vector<uint8_t>&) {
-        // TODO: Persist evicted pages to BACKING_STORE_PATH.
-        return false;
+        const Process& process, size_t pageNumber,
+        const vector<uint8_t>& page) const {
+        if (page.size() != pageSizeBytes) return false;
+        BackingStoreRecords records;
+        if (!loadBackingStoreRecords(records)) return false;
+        records[{static_cast<uint64_t>(process.id), pageNumber}] = page;
+        return writeBackingStoreRecords(records);
     }
 
-    bool eraseBackingStorePages(uint64_t) {
-        // TODO: Remove a process's records from BACKING_STORE_PATH.
-        return false;
+    bool eraseBackingStorePages(uint64_t processId) const {
+        BackingStoreRecords records;
+        if (!loadBackingStoreRecords(records)) return false;
+        const size_t originalSize = records.size();
+        for (auto page = records.begin(); page != records.end();) {
+            if (page->first.first == processId) {
+                page = records.erase(page);
+            } else {
+                ++page;
+            }
+        }
+        if (records.size() == originalSize) return true;
+        return writeBackingStoreRecords(records);
+    }
+
+    bool eraseBackingStorePage(uint64_t processId, size_t pageNumber) const {
+        BackingStoreRecords records;
+        if (!loadBackingStoreRecords(records)) return false;
+        if (records.erase({processId, pageNumber}) == 0) return true;
+        return writeBackingStoreRecords(records);
+    }
+
+    bool loadBackingStoreRecords(BackingStoreRecords& records) const {
+        ifstream input(BACKING_STORE_PATH);
+        if (!input) return false;
+
+        string line;
+        if (!getline(input, line) || line != "# CSOPESY backing store v1") {
+            return false;
+        }
+        while (getline(input, line)) {
+            if (line.empty()) continue;
+            istringstream record(line);
+            uint64_t processId = 0;
+            size_t pageNumber = 0;
+            string hexBytes;
+            string extra;
+            if (!(record >> processId >> pageNumber >> hexBytes) ||
+                (record >> extra) || processId == 0 ||
+                hexBytes.size() != pageSizeBytes * 2) {
+                return false;
+            }
+
+            vector<uint8_t> page(static_cast<size_t>(pageSizeBytes));
+            for (size_t i = 0; i < page.size(); ++i) {
+                const int high = hexValue(hexBytes[i * 2]);
+                const int low = hexValue(hexBytes[i * 2 + 1]);
+                if (high < 0 || low < 0) return false;
+                page[i] = static_cast<uint8_t>((high << 4) | low);
+            }
+            records[{processId, pageNumber}] = move(page);
+        }
+        return input.eof();
+    }
+
+    bool writeBackingStoreRecords(
+        const BackingStoreRecords& records) const {
+        ofstream output(BACKING_STORE_TEMP_PATH, ios::out | ios::trunc);
+        if (!output) return false;
+
+        output << "# CSOPESY backing store v1\n";
+        static const char hexDigits[] = "0123456789ABCDEF";
+        for (const auto& record : records) {
+            output << record.first.first << ' ' << record.first.second << ' ';
+            for (uint8_t byte : record.second) {
+                output << hexDigits[byte >> 4] << hexDigits[byte & 0x0F];
+            }
+            output << '\n';
+        }
+        output.flush();
+        if (!output) {
+            output.close();
+            remove(BACKING_STORE_TEMP_PATH);
+            return false;
+        }
+        output.close();
+        if (!output) {
+            remove(BACKING_STORE_TEMP_PATH);
+            return false;
+        }
+        if (!MoveFileExA(
+                BACKING_STORE_TEMP_PATH, BACKING_STORE_PATH,
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            remove(BACKING_STORE_TEMP_PATH);
+            return false;
+        }
+        return true;
+    }
+
+    static int hexValue(char digit) {
+        if (digit >= '0' && digit <= '9') return digit - '0';
+        if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
+        if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+        return -1;
     }
 };
 
@@ -469,18 +861,24 @@ public:
     ~Scheduler() { 
         stop(); 
         for (Process* p : allProcesses) {
+            string error;
+            if (!memoryManager.releaseProcessMemory(*p, error)) {
+                cerr << "Error: unable to release memory for process "
+                    << p->name << ": " << error << ".\n";
+            }
             delete p;
         }
     }
 
-    void start(const Config& cfg) {
+    bool start(const Config& cfg, string& error) {
         stop();
         config = cfg;
-        memoryManager.initialize(config);
+        if (!memoryManager.initialize(config, error)) return false;
         cpuCycles = 0;
         cores.assign(config.numCpu, nullptr);
         running = true;
         osThread = thread(&Scheduler::loop, this);
+        return true;
     }
 
     void stop() {
@@ -846,7 +1244,11 @@ inline void handleVmstat(Scheduler&) {
 inline bool handleInitialize(Scheduler& s) {
     Config cfg;
     if (!loadConfig("config.txt", cfg)) return false;
-    s.start(cfg);
+    string error;
+    if (!s.start(cfg, error)) {
+        cout << "Error: " << error << ".\n";
+        return false;
+    }
     cout << "Configuration loaded from config.txt.\n";
     cout << "Initialized with " << cfg.numCpu << " CPU(s)\n";
     cout << "Scheduler: " << cfg.scheduler << "\n";

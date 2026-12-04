@@ -15,7 +15,7 @@ my_console_project/
 └── functions.h                     # file that contains all of the functions for each of the sections of the Program
 └── config.txt                      # file that contains the configurations of the program
 └── csopesy-log.txt                 # file that contains the report of the utilization
-└── csopesy-backing-store.txt        # placeholder for future paging persistence
+└── csopesy-backing-store.txt        # pages evicted during execution
 ```
 
 ## Prerequisites
@@ -67,4 +67,4 @@ Before running the program, ensure a `config.txt` file is placed in the root dir
 | **`help`** | *None* | Displays the list of available commands. |
 | **`exit`** | *None* | Safely stops background threads and terminates the program. |
 
-*Note: The memory-manager, READ/WRITE instruction, memory-sized process creation, and custom-instruction paths are scaffolding only. Paging, backing-store I/O, and memory reports are not implemented. While inside a process screen via `screen -s` or `screen -r`, `process-smi` continues to display that process's internal details/logs, and `exit` returns to the main menu. The main-menu `process-smi` and `vmstat` commands are recognized placeholders and do not yet display system statistics.*
+*Note: The memory manager now pre-allocates simulated physical memory, handles page faults with LRU replacement, and stores evicted pages in the human-readable `csopesy-backing-store.txt` file. The file is initialized on `initialize`; each record contains a process ID, virtual page number, and page bytes in hexadecimal for a page currently swapped out. This manager is not yet wired into process creation or READ/WRITE execution. Memory-sized process creation, custom instructions, and memory reports remain placeholders. While inside a process screen via `screen -s` or `screen -r`, `process-smi` continues to display that process's internal details/logs, and `exit` returns to the main menu. The main-menu `process-smi` and `vmstat` commands are recognized placeholders and do not yet display system statistics.*
