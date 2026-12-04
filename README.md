@@ -15,6 +15,7 @@ my_console_project/
 └── functions.h                     # file that contains all of the functions for each of the sections of the Program
 └── config.txt                      # file that contains the configurations of the program
 └── csopesy-log.txt                 # file that contains the report of the utilization
+└── csopesy-backing-store.txt        # placeholder for future paging persistence
 ```
 
 ## Prerequisites
@@ -33,6 +34,10 @@ Before running the program, ensure a `config.txt` file is placed in the root dir
 | **`min-ins`** | The minimum instructions/command per process. The range is $[1, 2^{32}]$. |
 | **`max-ins`** | The maximum instructions/command per process. The range is $[1, 2^{32}]$. |
 | **`delays-per-exec`** | Delay before executing the next instruction in CPU cycles. The delay is a “busy-waiting” scheme wherein the process remains in the CPU. The range is $[0, 2^{32}]$. If zero, each instruction is executed per CPU cycle. |
+| **`max-overall-mem`** | Maximum simulated memory in bytes; a power of two in the range [64, 65536]. |
+| **`mem-per-frame`** | Simulated frame/page size in bytes; a power of two in the range [64, 65536] and no larger than `max-overall-mem`. |
+| **`min-mem-per-proc`** | Minimum process memory size; a power of two in the range [64, 65536]. |
+| **`max-mem-per-proc`** | Maximum process memory size; a power of two in the range [64, 65536] and no smaller than `min-mem-per-proc`. |
 
 
 ## Build and Run Instructions
@@ -49,13 +54,17 @@ Before running the program, ensure a `config.txt` file is placed in the root dir
 | Command | Arguments / Input | Description |
 | :--- | :--- | :--- |
 | **`initialize`** (or `init`) | *None* | Loads parameters from `config.txt` and starts the scheduler background threads. |
-| **`screen -s`** | `<process name>` | Creates a new process with the specified name, pushes it to the ready queue, and enters its virtual screen. |
+| **`screen -s`** | `<process name>` | Existing MO1 form creates a new process and enters its virtual screen. |
+| **`screen -s`** | `<process name> <memory size>` | Recognized placeholder for creating a process with a requested memory allocation; memory allocation is not implemented yet. |
+| **`screen -c`** | `<process name> <memory size> "<instructions>"` | Recognized placeholder for creating a process with 1-50 user-defined instructions; instruction parsing/execution is not implemented yet. |
 | **`screen -r`** | `<process name>` | Resumes/enters the virtual screen of an existing process. |
 | **`screen -ls`** | *None* | Displays overall CPU utilization, core usage statistics, and a full list of running and finished processes. |
 | **`scheduler-start`** | *None* | Activates the background process generator loop based on the batch frequency. |
 | **`scheduler-stop`** | *None* | Pauses the automatic process generation loop. |
 | **`report-util`** | *None* | Exports the current utilization report to a file named `csopesy-log.txt`. |
+| **`process-smi`** | *None* | Placeholder for a memory and per-process memory summary; not implemented yet. |
+| **`vmstat`** | *None* | Placeholder for active/inactive process, memory, and page statistics; not implemented yet. |
 | **`help`** | *None* | Displays the list of available commands. |
 | **`exit`** | *None* | Safely stops background threads and terminates the program. |
 
-*Note: While inside a process screen via `screen -s` or `screen -r`, the available sub-commands are `process-smi` to view internal details/logs and `exit` to return to the main menu.*
+*Note: The memory-manager, READ/WRITE instruction, memory-sized process creation, and custom-instruction paths are scaffolding only. Paging, backing-store I/O, and memory reports are not implemented. While inside a process screen via `screen -s` or `screen -r`, `process-smi` continues to display that process's internal details/logs, and `exit` returns to the main menu. The main-menu `process-smi` and `vmstat` commands are recognized placeholders and do not yet display system statistics.*
