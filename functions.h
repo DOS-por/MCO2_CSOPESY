@@ -1183,10 +1183,10 @@ public:
             }
 
             if (p->delayLeft > 0) {
-                // Busy-wait delay tick: core is stalled waiting, not executing an instruction
+                // delays-per-exec wait: the process still holds the core, so it counts as active
                 p->delayLeft--;
                 p->quantumUsed++;
-                memoryManager.stats.idleCpuTicks++;
+                memoryManager.stats.activeCpuTicks++;
                 memoryManager.stats.totalCpuTicks++;
             } else {
                 // page faults are handled inside this call while the process is on a core
@@ -1344,7 +1344,7 @@ public:
 
         stringstream ss;
         ss << "---------------------------------------------\n";
-        ss << "| PROCESS-SMI V01.00 Driver Version: 01.00 |\n";
+        ss << "| PROCESS-SMI V01.00 Driver Version: 01.00  |\n";
         ss << "---------------------------------------------\n";
         ss << "CPU-Util: " << cpuUtil << "%\n";
         ss << "Memory Usage: " << usedMem << "B / " << totalMem << "B\n";
@@ -1358,8 +1358,7 @@ public:
             if (p->state != State::FINISHED) {
                 unsigned long long procMem =
                     memoryManager.getProcessResidentMemoryBytes(
-                        static_cast<uint64_t>(p->id));
-                if (procMem == 0) procMem = p->memorySizeBytes;
+                        static_cast<uint64_t>(p->id)); // bytes of this process that are in memory now
                 ss << p->name << " " << procMem << "B\n";
             }
         }
@@ -1803,8 +1802,8 @@ inline void handleHelp() {
     cout << "  scheduler-start  Start the scheduler\n";
     cout << "  scheduler-stop   Stop the scheduler\n";
     cout << "  report-util      Generate a utilization report\n";
-    cout << "  process-smi      Show a memory and process summary (placeholder)\n";
-    cout << "  vmstat           Show memory, CPU tick, and page statistics (placeholder)\n";
+    cout << "  process-smi      Show CPU/memory usage and the memory of each running process\n";
+    cout << "  vmstat           Show memory, CPU tick, and paging statistics\n";
     cout << "  help             Show this help message\n";
     cout << "  exit             Exit the program\n";
 }

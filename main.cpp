@@ -1,5 +1,5 @@
 // main.cpp -- the main program only. It calls the functions in functions.h.
-// Build: g++ -std=c++17 -pthread main_skeleton.cpp -o csopesy
+// Build: g++ -std=c++17 -pthread main.cpp -o csopesy
 
 #include <iostream>
 #include <fstream>
@@ -39,7 +39,7 @@ int main() {
         }
 
         if (cmd == "screen") {          
-            handleScreenCommand(scheduler, tokens);
+            handleScreenCommand(scheduler, tokens, line); // pass the line as typed, keeps spaces inside the quotes
         }
         else if (cmd == "scheduler-start") {
             scheduler.setGenerating(true);
