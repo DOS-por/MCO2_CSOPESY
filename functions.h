@@ -44,7 +44,7 @@ struct Config {
     unsigned long long maxMemPerProc = 0;
 };
 
-// memory size validation
+// memory size validation 
 inline bool isValidMemorySize(unsigned long long size) {
     return size >= 8 && size <= 65536 && (size & (size - 1)) == 0;
 }
@@ -125,7 +125,7 @@ inline bool loadConfig(const string& path, Config& cfg) {
         !isValidMemorySize(c.memPerFrame) || // check if memory per frame is valid
         !isValidMemorySize(c.minMemPerProc) || // check if min memory per process is valid
         !isValidMemorySize(c.maxMemPerProc)) { // check if max memory per process is valid
-        cout << "Error: memory parameters must be powers of two in [64, 65536].\n";
+        cout << "Error: memory parameters must be powers of two in [8, 65536].\n";
         return false;
     }
     if (c.memPerFrame > c.maxOverallMem) { // check if memory per frame exceeds max overall memory
@@ -1013,10 +1013,10 @@ inline Process* generateProcess(
     }
     // READ/WRITE only use the memory after the 64-byte symbol table, a 64-byte process has none
     const bool hasDataArea = memorySizeBytes > MemoryManager::SYMBOL_TABLE_SIZE_BYTES;
-    uniform_int_distribution<uint64_t> wordDistribution(
-        MemoryManager::SYMBOL_TABLE_SIZE_BYTES / sizeof(uint16_t),
-        hasDataArea ? memorySizeBytes / sizeof(uint16_t) - 1
-                    : MemoryManager::SYMBOL_TABLE_SIZE_BYTES / sizeof(uint16_t));
+    const uint64_t minWord = MemoryManager::SYMBOL_TABLE_SIZE_BYTES / sizeof(uint16_t);
+    const uint64_t maxWord = hasDataArea ? memorySizeBytes / sizeof(uint16_t) - 1
+                                         : minWord;
+    uniform_int_distribution<uint64_t> wordDistribution(minWord, maxWord);
 
     auto process = new Process{};
     process->id = id;
@@ -1507,7 +1507,7 @@ inline string joinTokens(const vector<string>& tokens, size_t start, bool stripQ
     return joined;
 }
 
-// Memory size must be a power of 2 from 64 to 65536
+// Memory size must be a power of 2 from 8 to 65536
 inline bool parseMemorySize(const string& text, unsigned long long& out) {
     if (text.empty() || text.size() > 10 ||
         text.find_first_not_of("0123456789") != string::npos) return false;
@@ -1661,14 +1661,14 @@ inline void handleScreenCreateWithMemory(
 }
 
 inline unsigned long long autoMemorySize(const vector<Instruction>& code) {
-    unsigned long long needed = MemoryManager::SYMBOL_TABLE_SIZE_BYTES;
+    unsigned long long needed = 8;
     for (const Instruction& ins : code) {
         if (ins.type == Op::READ || ins.type == Op::WRITE) {
             const unsigned long long end = ins.memoryAddress > 65536 ? 65536 : ins.memoryAddress + 2;
             if (end > needed) needed = end;
         }
     }
-    unsigned long long size = MemoryManager::SYMBOL_TABLE_SIZE_BYTES;
+    unsigned long long size = 8;
     while (size < needed && size < 65536) size *= 2;
     return size;
 }
@@ -1821,7 +1821,7 @@ inline void handleHelp() {
     cout << "Available commands:\n";
     cout << "  initialize       Initialize the scheduler with config.txt\n";
     cout << "  screen -s <name> Create and enter a new process screen\n";
-    cout << "  screen -s <name> <memory_size> Create a process with a memory allocation (power of 2, 64-65536 bytes)\n";
+    cout << "  screen -s <name> <memory_size> Create a process with a memory allocation (power of 2, 8-65536 bytes)\n";
     cout << "  screen -c <name> [<memory_size>] \"<instructions>\" Create a process with 1-50 custom instructions\n";
     cout << "  screen -r <name> Resume an existing process screen\n";
     cout << "  screen -ls       List all processes\n";
