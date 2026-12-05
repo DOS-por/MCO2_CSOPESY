@@ -1660,11 +1660,23 @@ inline void handleScreenCreateWithMemory(
     processScreen(s, name);
 }
 
-// Handles screen -c <name> <memory_size> "<instructions>"
+inline unsigned long long autoMemorySize(const vector<Instruction>& code) {
+    unsigned long long needed = MemoryManager::SYMBOL_TABLE_SIZE_BYTES;
+    for (const Instruction& ins : code) {
+        if (ins.type == Op::READ || ins.type == Op::WRITE) {
+            const unsigned long long end = ins.memoryAddress > 65536 ? 65536 : ins.memoryAddress + 2;
+            if (end > needed) needed = end;
+        }
+    }
+    unsigned long long size = MemoryManager::SYMBOL_TABLE_SIZE_BYTES;
+    while (size < needed && size < 65536) size *= 2;
+    return size;
+}
+
 inline void handleScreenCreateWithInstructions(
     Scheduler& s, const string& name, const string& memoryText, const string& instructionText) {
     unsigned long long memoryBytes = 0;
-    if (!parseMemorySize(memoryText, memoryBytes)) {
+    if (!memoryText.empty() && !parseMemorySize(memoryText, memoryBytes)) {
         cout << "invalid memory allocation\n";
         return;
     }
@@ -1676,12 +1688,19 @@ inline void handleScreenCreateWithInstructions(
     }
     text = text.substr(1, text.size() - 2);
 
+    
+    for (size_t pos = text.find("\\\""); pos != string::npos; pos = text.find("\\\"", pos + 1)) {
+        text.erase(pos, 1);
+    }
+
     // check all instructions first so no process is created if one is wrong
     vector<Instruction> code;
     if (!parseInstructionList(text, code)) {
         cout << "invalid command\n";
         return;
     }
+
+    if (memoryText.empty()) memoryBytes = autoMemorySize(code);
 
     string error;
     Process* p = s.createProcessWithCode(name, memoryBytes, move(code), error);
@@ -1696,19 +1715,26 @@ inline void handleScreenCreateWithInstructions(
 inline void handleScreenCommand(
     Scheduler& s, const vector<string>& tokens, const string& rawLine = "") {
     if (tokens.size() < 2) {
-        cout << "Usage: screen -s <name> <memory_size> | screen -c <name> <memory_size> \"<instructions>\" | screen -r <name> | screen -ls\n";
+        cout << "Usage: screen -s <name> <memory_size> | screen -c <name> [<memory_size>] \"<instructions>\" | screen -r <name> | screen -ls\n";
         return;
     }
 
     if (tokens[1] == "-c") {
-        if (tokens.size() < 5) {
-            cout << "Usage: screen -c <name> <memory_size> \"<instructions>\"\n";
+        if (tokens.size() < 4) {
+            cout << "Usage: screen -c <name> [<memory_size>] \"<instructions>\"\n";
+            return;
+        }
+        // the 4th word is the memory size unless it already starts the quoted instructions
+        const bool hasSize = tokens[3].front() != '"';
+        const size_t skip = hasSize ? 4 : 3;
+        if (tokens.size() <= skip) {
+            cout << "Usage: screen -c <name> [<memory_size>] \"<instructions>\"\n";
             return;
         }
         const string instructionText = rawLine.empty()
-            ? joinTokens(tokens, 4, false)
-            : rawRemainderAfterTokens(rawLine, 4);
-        handleScreenCreateWithInstructions(s, tokens[2], tokens[3], instructionText);
+            ? joinTokens(tokens, skip, false)
+            : rawRemainderAfterTokens(rawLine, skip);
+        handleScreenCreateWithInstructions(s, tokens[2], hasSize ? tokens[3] : "", instructionText);
         return;
     }
     if (tokens[1] == "-s" && tokens.size() >= 3) {
@@ -1796,7 +1822,7 @@ inline void handleHelp() {
     cout << "  initialize       Initialize the scheduler with config.txt\n";
     cout << "  screen -s <name> Create and enter a new process screen\n";
     cout << "  screen -s <name> <memory_size> Create a process with a memory allocation (power of 2, 64-65536 bytes)\n";
-    cout << "  screen -c <name> <memory_size> \"<instructions>\" Create a process with 1-50 custom instructions\n";
+    cout << "  screen -c <name> [<memory_size>] \"<instructions>\" Create a process with 1-50 custom instructions\n";
     cout << "  screen -r <name> Resume an existing process screen\n";
     cout << "  screen -ls       List all processes\n";
     cout << "  scheduler-start  Start the scheduler\n";
