@@ -486,6 +486,16 @@ public:
         return {MemoryAccessStatus::Success, 0};
     }
 
+    unsigned long long getProcessResidentMemoryBytes(uint64_t processId) const {
+        unsigned long long residentFrames = 0;
+        for (const MemoryFrame& frame : frames) {
+            if (frame.occupied && frame.processId == processId) {
+                ++residentFrames;
+                }
+        }
+        return residentFrames * pageSizeBytes;
+    }
+
 private:
     using BackingStoreKey = pair<uint64_t, size_t>;
     using BackingStoreRecords = map<BackingStoreKey, vector<uint8_t>>;
@@ -956,25 +966,26 @@ public:
     }
 
     void executeStep() {
-        // For each busy core:
-        //   1. If delayLeft > 0: decrement it (busy-wait), count a quantum tick, move on.
-        //   2. Otherwise executeInstruction(), reset delayLeft = delayPerExec,
-        //      count a quantum tick.
-        //   3. If the process is FINISHED or SLEEPING: free the core.
-        //   4. Else if scheduler is "rr" and quantumUsed >= quantumCycles:
-        //      set READY, push to the back of the ready queue, free the core.
-        //   5. "fcfs" never preempts.
         for (size_t i = 0; i < cores.size(); ++i) {
             Process* p = cores[i];
-            if (p == nullptr) continue;
+            if (p == nullptr) {
+                memoryManager.stats.idleCpuTicks++;
+                memoryManager.stats.totalCpuTicks++;
+                continue;
+            }
 
             if (p->delayLeft > 0) {
+                // Busy-wait delay tick: core is stalled waiting, not executing an instruction
                 p->delayLeft--;
                 p->quantumUsed++;
+                memoryManager.stats.idleCpuTicks++;
+                memoryManager.stats.totalCpuTicks++;
             } else {
                 executeInstruction(*p, cpuCycles);
                 p->delayLeft = config.delayPerExec;
                 p->quantumUsed++;
+                memoryManager.stats.activeCpuTicks++;
+                memoryManager.stats.totalCpuTicks++;
             }
 
             if (p->state == State::FINISHED || p->state == State::SLEEPING) {
@@ -1054,6 +1065,86 @@ public:
         ss << "----------------------------------------------\n";
         return ss.str();
     }
+
+    string buildProcessSmiReport() {
+        lock_guard<mutex> lock(mtx);
+
+        unsigned long long coresUsed = 0;
+        for (Process* core : cores) {
+            if (core != nullptr) ++coresUsed;
+        }
+        unsigned long long cpuUtil = (config.numCpu == 0)
+            ? 0
+            : (coresUsed * 100) / config.numCpu;
+
+        unsigned long long totalMem = memoryManager.stats.totalMemoryBytes;
+        unsigned long long usedMem = memoryManager.stats.usedMemoryBytes;
+        unsigned long long freeMem = memoryManager.stats.freeMemoryBytes;
+        unsigned long long memUtil = (totalMem == 0)
+            ? 0
+            : (usedMem * 100) / totalMem;
+
+        stringstream ss;
+        ss << "---------------------------------------------\n";
+        ss << "| PROCESS-SMI V01.00 Driver Version: 01.00 |\n";
+        ss << "---------------------------------------------\n";
+        ss << "CPU-Util: " << cpuUtil << "%\n";
+        ss << "Memory Usage: " << usedMem << "B / " << totalMem << "B\n";
+        ss << "Memory Util: " << memUtil << "%\n";
+        ss << "Available Memory: " << freeMem << "B\n\n";
+        ss << "=============================================\n";
+        ss << "Running processes and memory usage:\n";
+        ss << "---------------------------------------------\n";
+
+        for (Process* p : allProcesses) {
+            if (p->state != State::FINISHED) {
+                unsigned long long procMem =
+                    memoryManager.getProcessResidentMemoryBytes(
+                        static_cast<uint64_t>(p->id));
+                if (procMem == 0) procMem = p->memorySizeBytes;
+                ss << p->name << " " << procMem << "B\n";
+            }
+        }
+        ss << "---------------------------------------------\n";
+        return ss.str();
+    }
+
+    string buildVmstatReport() {
+        lock_guard<mutex> lock(mtx);
+
+        unsigned long long activeCount = 0;
+        unsigned long long inactiveCount = 0;
+        for (Process* p : allProcesses) {
+            if (p->state == State::RUNNING || p->state == State::READY) {
+                ++activeCount;
+            } else {
+                ++inactiveCount;
+            }
+        }
+
+        MemoryStats snapshot = memoryManager.stats;
+        snapshot.activeProcesses = activeCount;
+        snapshot.inactiveProcesses = inactiveCount;
+
+        auto formatLine = [](unsigned long long value, const string& label) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "%12llu %s\n", value, label.c_str());
+            return string(buf);
+        };
+
+        stringstream ss;
+        ss << formatLine(snapshot.totalMemoryBytes, "B total memory");
+        ss << formatLine(snapshot.usedMemoryBytes, "B used memory");
+        ss << formatLine(snapshot.freeMemoryBytes, "B free memory");
+        ss << formatLine(snapshot.activeProcesses, "active processes");
+        ss << formatLine(snapshot.inactiveProcesses, "inactive processes");
+        ss << formatLine(snapshot.idleCpuTicks, "idle cpu ticks");
+        ss << formatLine(snapshot.activeCpuTicks, "active cpu ticks");
+        ss << formatLine(snapshot.totalCpuTicks, "total cpu ticks");
+        ss << formatLine(snapshot.pagesPagedIn, "pages paged in");
+        ss << formatLine(snapshot.pagesPagedOut, "pages paged out");
+        return ss.str();
+    }    
 };
 
 // ============================================================
@@ -1233,12 +1324,12 @@ inline void handleReportUtil(Scheduler& s) {
     }
 }
 
-inline void handleProcessSmi(Scheduler&) {
-    // TODO: Summarize available/used memory and per-process memory usage.
+inline void handleProcessSmi(Scheduler& s) {
+    cout << s.buildProcessSmiReport();
 }
 
-inline void handleVmstat(Scheduler&) {
-    // TODO: Report memory, idle/active CPU ticks, and pages paged in/out.
+inline void handleVmstat(Scheduler& s) {
+    cout << s.buildVmstatReport();
 }
 
 inline bool handleInitialize(Scheduler& s) {
