@@ -1,4 +1,4 @@
-# CSOPESY-MCO1-Process Scheduler and CLI
+# CSOPESY-MCO2-Multi-tasking OS
 
 ## Group Developers
 * Campos, Don Oswin
