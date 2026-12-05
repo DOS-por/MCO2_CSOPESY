@@ -44,9 +44,9 @@ struct Config {
     unsigned long long maxMemPerProc = 0;
 };
 
-// memory size validation (must be a power of 2 between 64 and 65536)
+// memory size validation
 inline bool isValidMemorySize(unsigned long long size) {
-    return size >= 64 && size <= 65536 && (size & (size - 1)) == 0;
+    return size >= 8 && size <= 65536 && (size & (size - 1)) == 0;
 }
 
 inline bool loadConfig(const string& path, Config& cfg) {
